@@ -184,11 +184,20 @@ async function tgLogin() {
 const SCAN = `(()=>{let a,r;const w=o=>{if(!o||typeof o!=='object')return;for(const k in o){const v=o[k];if(typeof v==='string'){if(/access.?token/i.test(k)&&v.startsWith('eyJ'))a=v;if(/refresh.?token/i.test(k)&&v)r=v}else w(v)}};
 for(const st of [localStorage,sessionStorage])for(let i=0;i<st.length;i++){const k=st.key(i),v=st.getItem(k);if(/access.?token/i.test(k)&&v&&v.startsWith('eyJ'))a=v;if(/refresh.?token/i.test(k)&&v)r=v;try{w(JSON.parse(v))}catch{}}
 return a&&r?{a,r}:null})()`;
-function webLogin() {
+// нажимает на странице кабинета кнопку нужного провайдера (Google, Discord…): сразу попадаем на вход провайдера
+const clickJs = (name, title) => `(()=>{const T=[${JSON.stringify(String(title).toLowerCase())},${JSON.stringify(String(name).toLowerCase())}];let n=0;
+const iv=setInterval(()=>{n++;for(const e of document.querySelectorAll('button,a,[role=button]')){const x=(e.textContent||'').trim().toLowerCase(),al=((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||'')).toLowerCase();
+for(const s of T)if(s&&(x===s||x==='войти через '+s||al.includes(s)||(x.length<30&&x.includes(s)))){clearInterval(iv);e.click();return}}
+if(n>40)clearInterval(iv)},400)})()`;
+function webLogin(p) {
   return new Promise(async (resolve, reject) => {
     const part = 'persist:cabinet-login';
-    await ses.fromPartition(part).clearStorageData();
-    const w = new BrowserWindow({ icon: path.join(__dirname,'icon.png'), width: 520, height: 780, parent: win, modal: true, autoHideMenuBar: true, title: 'Вход через кабинет', webPreferences: { partition: part } });
+    // токены прежнего входа в кабинете стираем, куки Google/Discord оставляем: в следующий раз будет выбор запомненных аккаунтов
+    try { await ses.fromPartition(part).clearStorageData({ origin: new URL(CABINET).origin }); } catch {}
+    const prov = p && typeof p === 'string' && p !== 'tg' ? p : null;
+    let title = prov;
+    try { const o = await authOpts(); const f = o && o.oauth && o.oauth.find(x => x.name === prov); if (f) title = f.title; } catch {}
+    const w = new BrowserWindow({ icon: path.join(__dirname,'icon.png'), width: 520, height: 780, parent: win, modal: true, autoHideMenuBar: true, show: !prov, title: prov ? 'Вход через ' + title : 'Вход через кабинет', webPreferences: { partition: part } });
     w.webContents.setUserAgent(w.webContents.getUserAgent().replace(/\s(Electron|mikaela-vpn)\/\S+/gi, ''));
     let done = false;
     const t = setInterval(async () => {
@@ -203,7 +212,15 @@ function webLogin() {
       } catch (e) { if (done) reject(e); }
     }, 1500);
     w.on('closed', () => { clearInterval(t); if (!done) reject(new Error('Окно входа закрыто')); });
-    w.loadURL(CABINET);
+    if (prov) {
+      const host = new URL(CABINET).host; let shown = false;
+      const reveal = () => { if (!shown && !w.isDestroyed()) { shown = true; w.show(); } };
+      const onNav = (_e, url) => { try { const u = new URL(url); if (u.host !== host) reveal(); } catch {} };
+      w.webContents.on('did-navigate', onNav); w.webContents.on('did-redirect-navigation', onNav);
+      w.webContents.on('did-finish-load', () => { try { const u = new URL(w.webContents.getURL()); if (u.host === host && !u.pathname.includes('/auth/oauth/callback')) w.webContents.executeJavaScript(clickJs(prov, title)).catch(() => {}); } catch {} });
+      setTimeout(reveal, 15000);   // не нашли кнопку: показываем кабинет, пусть выберут сами
+    }
+    w.loadURL(CABINET.replace(/\/$/, '') + '/login');
   });
 }
 async function me() {
