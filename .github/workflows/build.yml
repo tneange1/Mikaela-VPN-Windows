@@ -1,71 +1,181 @@
-name: build-windows
+name: build
+# Десктоп-клиент на Rust (Tauri): Windows (NSIS) и Linux (AppImage, .deb, .rpm, пакет Arch).
+# stable — релиз vX.Y.Z (когда для версии из Cargo.toml ещё нет релиза); ptb/dev — пререлиз vX.Y.Z-ptb.N / vX.Y.Z-dev.N.
 on:
   push:
     branches: [stable, ptb, dev]
-    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: build-${{ github.ref_name }}
+  cancel-in-progress: true
 env:
   SINGBOX_VERSION: "1.12.8"
+  CARGO_TERM_COLOR: always
 jobs:
-  win:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      suffix: ${{ steps.v.outputs.suffix }}
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)
+          ch="${GITHUB_REF_NAME}"
+          if [ "$ch" = ptb ] || [ "$ch" = dev ]; then
+            suffix="-$ch.${GITHUB_RUN_NUMBER}"; publish=true
+          else
+            suffix=""
+            if gh release view "v$base" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then publish=false; else publish=true; fi
+            [ "$ch" = stable ] || publish=false
+          fi
+          echo "version=$base$suffix" >> "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          echo "tag=v$base$suffix" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Версия $base$suffix, публикация: $publish"
+
+  test-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p mikaela-core
+
+  windows:
+    needs: [meta, test-core]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - name: Download sing-box, Xray-core, wintun
+      - uses: Swatinem/rust-cache@v2
+      - name: sing-box, Xray, wintun
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path bin -Force | Out-Null
           $v = $env:SINGBOX_VERSION
           Invoke-WebRequest "https://github.com/SagerNet/sing-box/releases/download/v$v/sing-box-$v-windows-amd64.zip" -OutFile sb.zip
           Expand-Archive sb.zip -DestinationPath sb
-          Copy-Item "sb/sing-box-$v-windows-amd64/*" -Destination bin -Recurse -Force
+          Copy-Item "sb/sing-box-$v-windows-amd64/sing-box.exe" -Destination bin -Force
           Invoke-WebRequest "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip" -OutFile xr.zip
           Expand-Archive xr.zip -DestinationPath xr
           Copy-Item xr/xray.exe, xr/geoip.dat, xr/geosite.dat -Destination bin -Force
           Invoke-WebRequest "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile wt.zip
           Expand-Archive wt.zip -DestinationPath wt
           Copy-Item wt/wintun/bin/amd64/wintun.dll -Destination bin -Force
+          Remove-Item bin/.keep -ErrorAction SilentlyContinue
           Get-ChildItem bin | Select-Object Name, Length
-      - name: Version from tag
-        shell: pwsh
-        run: |
-          $t = "${{ github.ref_name }}"
-          if ($t -like 'v*') { npm version $t.Substring(1) --no-git-tag-version --allow-same-version }
-          # ptb/dev: версия X.Y.Z-ptb.N / X.Y.Z-dev.N, пререлиз со своим каналом (ptb.yml / dev.yml)
-          if ($t -eq 'ptb' -or $t -eq 'dev') {
-            $b = (Get-Content package.json -Raw | ConvertFrom-Json).version
-            npm version "$b-$t.${{ github.run_number }}" --no-git-tag-version --allow-same-version
-          }
-      - name: Check release
-        id: rel
+      - name: Сборка
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIKAELA_SUFFIX: ${{ needs.meta.outputs.suffix }}
         run: |
-          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          gh release view "v$v" --repo "${{ github.repository }}" *> $null
-          $new = ($LASTEXITCODE -ne 0)
-          if ("${{ github.ref_name }}" -eq 'ptb' -or "${{ github.ref_name }}" -eq 'dev') { $new = $true }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          "new=$($new.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-          $global:LASTEXITCODE = 0
-      - run: npm install
-      # Релиз создаётся автоматически: тег v* или пуш в stable с версией package.json, для которой релиза ещё нет
-      - name: Build (publish on tag or new version)
+          npm i -g @tauri-apps/cli@2
+          cd app
+          tauri build --bundles nsis
+          New-Item -ItemType Directory -Path ../dist -Force | Out-Null
+          Copy-Item (Get-ChildItem ../target/release/bundle/nsis/*.exe | Select-Object -First 1).FullName ../dist/Mikaela-VPN.exe
+      - name: Лента обновлений для прежней версии (electron-updater)
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $rt = if ("${{ github.ref_name }}" -eq 'ptb' -or "${{ github.ref_name }}" -eq 'dev') { 'prerelease' } else { 'release' }
-          node -e "const f=require('fs'),p=JSON.parse(f.readFileSync('package.json','utf8'));p.build.publish[0].releaseType='$rt';if('$rt'==='prerelease')p.build.publish[0].channel='${{ github.ref_name }}';f.writeFileSync('package.json',JSON.stringify(p,null,2))"
-          if ("${{ github.ref }}".StartsWith("refs/tags/v") -or "${{ steps.rel.outputs.new }}" -eq "true") { npx electron-builder --win --x64 --publish always }
-          else { npx electron-builder --win --x64 --publish never }
+          $f = "dist/Mikaela-VPN.exe"
+          $sha = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes($f)))
+          $size = (Get-Item $f).Length
+          $ch = "${{ github.ref_name }}"; $name = if ($ch -eq 'ptb' -or $ch -eq 'dev') { "$ch.yml" } else { "latest.yml" }
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+          "version: ${{ needs.meta.outputs.version }}`nfiles:`n  - url: Mikaela-VPN.exe`n    sha512: $sha`n    size: $size`npath: Mikaela-VPN.exe`nsha512: $sha`nreleaseDate: '$date'`n" | Set-Content -NoNewline -Encoding utf8NoBOM "dist/$name"
+          Get-Content "dist/$name"
       - uses: actions/upload-artifact@v4
-        with:
-          name: Mikaela-VPN-win
-          path: dist/*.exe
-          if-no-files-found: error
+        with: { name: windows, path: dist/*, if-no-files-found: error }
+
+  linux:
+    needs: [meta, test-core]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Зависимости
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config rpm libfuse2 file
+      - name: sing-box, Xray
+        run: |
+          v=$SINGBOX_VERSION
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v$v/sing-box-$v-linux-amd64.tar.gz" | tar xz
+          cp "sing-box-$v-linux-amd64/sing-box" bin/
+          curl -fsSL -o xr.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          unzip -o -q xr.zip xray geoip.dat geosite.dat -d bin
+          chmod +x bin/xray bin/sing-box
+          rm -f bin/.keep
+          ls -la bin
+      - name: Сборка
+        env:
+          MIKAELA_SUFFIX: ${{ needs.meta.outputs.suffix }}
+        run: |
+          npm i -g @tauri-apps/cli@2
+          cd app && tauri build --bundles deb,rpm,appimage
+          mkdir -p ../dist
+          cp ../target/release/bundle/deb/*.deb ../dist/Mikaela-VPN.deb
+          cp ../target/release/bundle/rpm/*.rpm ../dist/Mikaela-VPN.rpm
+          cp ../target/release/bundle/appimage/*.AppImage ../dist/Mikaela-VPN.AppImage
+          ls -la ../dist
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/*, if-no-files-found: error }
+
+  arch:
+    needs: [meta, linux]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: in }
+      - name: Пакет Arch (из .deb)
+        run: |
+          useradd -m b
+          mkdir -p /home/b/p && cp in/Mikaela-VPN.deb /home/b/p/
+          cat > /home/b/p/PKGBUILD <<PKG
+          pkgname=mikaela-vpn-bin
+          pkgver=$(echo '${{ needs.meta.outputs.version }}' | cut -d- -f1)
+          pkgrel=${GITHUB_RUN_NUMBER}
+          pkgdesc='Mikaela VPN'
+          arch=('x86_64')
+          url='https://cabinet.mikaelavpn.xyz'
+          license=('custom')
+          depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'libcap' 'polkit')
+          options=('!strip' '!debug')
+          source=('Mikaela-VPN.deb')
+          sha256sums=('SKIP')
+          package() { bsdtar -xf data.tar.* -C "\$pkgdir"; }
+          PKG
+          chown -R b /home/b/p
+          su b -c 'cd /home/b/p && makepkg -d --noconfirm'
+          mkdir -p dist && cp /home/b/p/*.pkg.tar.zst dist/Mikaela-VPN.pkg.tar.zst
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with: { name: arch, path: dist/*, if-no-files-found: error }
+
+  release:
+    needs: [meta, windows, linux, arch]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          ch="${GITHUB_REF_NAME}"; tag="${{ needs.meta.outputs.tag }}"; ver="${{ needs.meta.outputs.version }}"
+          notes="Mikaela VPN $ver ($ch). Windows: Mikaela-VPN.exe. Linux: Mikaela-VPN.AppImage (любой дистрибутив), Mikaela-VPN.deb (Ubuntu/Debian), Mikaela-VPN.rpm (Fedora), Mikaela-VPN.pkg.tar.zst (Arch: sudo pacman -U)."
+          if [ "$ch" = stable ]; then
+            gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mikaela VPN $ver" --notes "$notes" --latest
+          else
+            gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mikaela VPN $ver" --notes "$notes" --prerelease
+          fi

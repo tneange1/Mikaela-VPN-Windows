@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mikaela VPN",
+  "mainBinaryName": "Mikaela VPN",
+  "identifier": "xyz.mikaelavpn.client",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main", "title": "Mikaela VPN", "width": 440, "height": 820, "resizable": false,
+      "visible": false, "center": true, "backgroundColor": "#111111"
+    }],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "rpm", "appimage"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.ico"],
+    "resources": { "../bin/": "bin/" },
+    "publisher": "Mikaela VPN",
+    "category": "Utility",
+    "shortDescription": "Mikaela VPN",
+    "longDescription": "Быстрый и стабильный VPN: Xray + sing-box, маршрутизация по приложениям и доменам.",
+    "windows": {
+      "nsis": { "installMode": "currentUser", "installerHooks": "windows/hooks.nsh", "displayLanguageSelector": false, "languages": ["Russian", "English"] }
+    },
+    "linux": {
+      "deb": { "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"] },
+      "rpm": { "depends": ["webkit2gtk4.1", "libappindicator-gtk3"] },
+      "appimage": { "bundleMediaFramework": false }
+    }
+  }
+}

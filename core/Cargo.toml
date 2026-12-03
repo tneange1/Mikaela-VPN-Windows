@@ -1,0 +1,15 @@
+[package]
+name = "mikaela-core"
+version = "2.0.0"
+edition = "2021"
+description = "Mikaela VPN: общее ядро (подписка, конфиги Xray/sing-box, маршрутизация, пинг)"
+license = "MIT"
+
+[lib]
+name = "mikaela_core"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+idna = "1"
+base64 = "0.22"
